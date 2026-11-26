@@ -221,7 +221,8 @@ abstract class PostManager
             $localTime = date("Y-m-d \H:i:s", strtotime(get_post_meta($duplicate->ID, 'last_update', true)));
             $remoteTime = date("Y-m-d \H:i:s", strtotime($meta['last_update']));
 
-            if ($localTime != $remoteTime) {
+            if ($localTime != $remoteTime || (isset($meta['occasions_complete']) &&
+                $meta['occasions_complete'] !== get_post_meta($duplicate->ID, 'occasions_complete', true))) {
                 $post['ID'] = $duplicate->ID;
                 $this->ID = wp_update_post($post);
                 $isDuplicate = true;

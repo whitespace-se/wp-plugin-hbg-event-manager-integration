@@ -70,7 +70,7 @@ class ApiUrl
 
         // Build API-url
         if ($apiUrl = get_field('event_api_url', 'option')) {
-            return rtrim($apiUrl, '/') . '/event/time?start=' . $fromDate . '&end=' . $toDate . $latLng . $distance . $areaLatLng . $groups . $internal;
+            return rtrim($apiUrl, '/') . '/event/time?prefer_explicit_occasions=1&start=' . $fromDate . '&end=' . $toDate . $latLng . $distance . $areaLatLng . $groups . $internal;
         }
 
         return;

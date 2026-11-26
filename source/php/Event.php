@@ -180,6 +180,7 @@ class Event extends Entity\PostManager
             );
         }
 
+        wp_cache_set_last_changed('integrate_occasions');
         return true;
     }
 

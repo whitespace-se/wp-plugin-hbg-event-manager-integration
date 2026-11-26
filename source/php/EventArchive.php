@@ -166,23 +166,9 @@ class EventArchive
         $fromDate = $dateQuery['after'] ?? null;
         $toDate = $dateQuery['before'] ?? null;
 
-        if (!is_null($fromDate) && !is_null($toDate)) {
-            // USE BETWEEN ON START DATE
-            $toDatePlusOneDay = date('Y-m-d', strtotime($toDate . ' +1 day'));
-            $where = str_replace(
-                "{$this->db->posts}.post_date >= '{$fromDate} 00:00:00'",
-                "{$this->dbTable}.start_date BETWEEN CAST('{$fromDate}' AS DATE) AND CAST('{$toDatePlusOneDay}' AS DATE)",
-                $where
-            );
-            $where = str_replace(
-                "AND {$this->db->posts}.post_date <= '{$toDate} 23:59:59'",
-                "",
-                $where
-            );
-        } elseif (!is_null($fromDate) || !is_null($toDate)) {
-            // USE FROM OR TO
-            $where = str_replace("{$this->db->posts}.post_date >=", "{$this->dbTable}.start_date >=", $where);
-            $where = str_replace("{$this->db->posts}.post_date <=", "{$this->dbTable}.end_date <=", $where);
+        if (!is_null($fromDate) || !is_null($toDate)) {
+            $where = str_replace("{$this->db->posts}.post_date >=", "{$this->dbTable}.end_date >=", $where);
+            $where = str_replace("{$this->db->posts}.post_date <=", "{$this->dbTable}.start_date <=", $where);
         }
 
         return $where;

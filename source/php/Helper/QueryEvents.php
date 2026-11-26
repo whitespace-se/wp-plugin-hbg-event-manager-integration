@@ -6,11 +6,11 @@ class QueryEvents
 {
     public static function getEventsByIntervalCached($params, $page = 1)
     {
-        // Create a unique key for this set of parameters
-        $paramsKey = hash('sha256', serialize($params));
-
-        // Try to get the cached events
-        $cachedEvents = get_transient("events_interval_$paramsKey");
+        $paramsKey = hash('sha256', serialize([
+            $params, $page, wp_cache_get_last_changed('posts'),
+            wp_cache_get_last_changed('integrate_occasions'),
+        ]));
+        $cachedEvents = wp_cache_get($paramsKey, 'integrate_occasions');
 
         // If the cache is found and is valid, return it
         if ($cachedEvents !== false) {
@@ -20,8 +20,7 @@ class QueryEvents
         // If the cache is not found or is expired, fetch the events
         $events = self::getEventsByInterval($params, $page);
 
-        // Cache the fetched events for 24 hours
-        set_transient("events_interval_$paramsKey", $events, 30 * MINUTE_IN_SECONDS);
+        wp_cache_set($paramsKey, $events, 'integrate_occasions', 30 * MINUTE_IN_SECONDS);
 
         // Return the fetched events
         return $events;
@@ -111,7 +110,7 @@ class QueryEvents
         $query .= "
         WHERE $wpdb->posts.post_type = %s
         AND $wpdb->posts.post_status = %s
-        AND ($db_table.start_date BETWEEN %s AND %s OR $db_table.end_date BETWEEN %s AND %s) ";
+        AND $db_table.end_date >= %s AND $db_table.start_date <= %s ";
 
         if ($ageMin) {
             $query .= "AND ( meta2.meta_value >= $ageMin OR meta2.meta_value IS NULL ) ";
@@ -141,8 +140,6 @@ class QueryEvents
         $placeholders = array(
             'event',
             'publish',
-            $params['start_date'],
-            $params['end_date'],
             $params['start_date'],
             $params['end_date'],
         );

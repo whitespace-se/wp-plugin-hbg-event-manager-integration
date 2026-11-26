@@ -7,6 +7,7 @@ use \EventManagerIntegration\Event as Event;
 class EventManagerApi extends \EventManagerIntegration\Parser
 {
     public $membershipCards;
+    private $confirmedSourceIds;
 
     public function __construct($url)
     {
@@ -86,6 +87,7 @@ class EventManagerApi extends \EventManagerIntegration\Parser
 
         } while (count($languages) > $i);
 
+        $this->confirmedSourceIds = $checkApiDiff && $eventIds ? array_fill_keys($eventIds, true) : null;
         // Delete events that has been deleted from the API
         if ($checkApiDiff === true && !empty($eventIds)) {
             $this->removeDeletedEvents($eventIds);
@@ -236,21 +238,37 @@ class EventManagerApi extends \EventManagerIntegration\Parser
         $event_id = $this->checkIfEventExists($event['id']);
         if ($event_id) {
             $post_status = get_post_status($event_id);
-        } elseif (is_array($occasions) && !empty($occasions)) {
-            // Unpublish the event if occasion is longer than limit option
-            $unpublish_limit = get_field('event_unpublish_limit', 'option');
-            foreach ($occasions as $occasion) {
-                $start = new \DateTime($occasion['start_date']);
-                $end = new \Datetime($occasion['end_date']);
-                $difference = $end->diff($start)->format("%a");
-                if ($unpublish_limit != null && $unpublish_limit >= 0 && ($difference > $unpublish_limit)) {
-                    $post_status = 'draft';
-                }
-            }
         }
 
         // Save event if it passed taxonomy and group filters
         if ($pass_tax_filter) {
+            $limit = get_field('event_unpublish_limit', 'option');
+            if (is_array($occasions)) {
+                foreach ($occasions as &$occasion) {
+                    // The time endpoint can return this event once per matching row.
+                    unset($occasion['current_occasion']);
+                }
+                unset($occasion);
+                if ($occasions && is_numeric($limit) && (int) $limit >= 0) {
+                    $occasions = array_values(array_filter($occasions, static function ($occasion) use ($limit) {
+                        $start = strtotime($occasion['start_date']);
+                        $end = strtotime($occasion['end_date']);
+                        return (int) $limit > 0 && $start !== false && $end !== false &&
+                            $end >= $start && $end - $start <= (int) $limit * DAY_IN_SECONDS;
+                    }));
+                    if (!$occasions) {
+                        if ($event_id) {
+                            global $wpdb;
+                            update_post_meta($event_id, '_event_duration_filtered', 1);
+                            if ($wpdb->delete($wpdb->prefix . 'integrate_occasions', ['event_id' => $event_id], ['%d'])) {
+                                wp_cache_set_last_changed('integrate_occasions');
+                            }
+                            delete_post_meta($event_id, 'occasions_complete');
+                        }
+                        return;
+                    }
+                }
+            }
             try {
                 $event = new Event(
                     array(
@@ -320,6 +338,9 @@ class EventManagerApi extends \EventManagerIntegration\Parser
                 return;
             }
             $createSuccess = $event->save();
+            if ($createSuccess && $event_id) {
+                delete_post_meta($event_id, '_event_duration_filtered');
+            }
 
             if ($createSuccess && !empty($featured_media)) {
                 $helperService = \EventManagerIntegration\Helper\HelperServiceFactory::create();
@@ -395,7 +416,9 @@ class EventManagerApi extends \EventManagerIntegration\Parser
             // Delete the occasion if expired
             if (strtotime($o['end_date']) < $date_limit) {
                 $id = $o['ID'];
-                $wpdb->delete($db_table, array('ID' => $id));
+                if ($wpdb->delete($db_table, array('ID' => $id))) {
+                    wp_cache_set_last_changed('integrate_occasions');
+                }
             }
         }
 
@@ -432,7 +455,9 @@ class EventManagerApi extends \EventManagerIntegration\Parser
         // Loop through the diff and delete its occasions
         if (!empty($diffEvents)) {
             foreach ($diffEvents as $event) {
-                $wpdb->delete($table, array('event_id' => $event));
+                if ($wpdb->delete($table, array('event_id' => $event))) {
+                    wp_cache_set_last_changed('integrate_occasions');
+                }
             }
         }
     }
@@ -462,6 +487,10 @@ class EventManagerApi extends \EventManagerIntegration\Parser
             $results = $wpdb->get_results($completeQuery);
             // Delete event if occasions is empty
             if (count($results) == 0) {
+                if (get_post_meta($e->ID, '_event_duration_filtered', true) &&
+                    ($this->confirmedSourceIds === null || isset($this->confirmedSourceIds[get_post_meta($e->ID, '_event_manager_id', true)]))) {
+                    continue;
+                }
                 wp_delete_post($e->ID, true);
             }
         }
