@@ -420,6 +420,8 @@ class Event extends \Modularity\Module
      */
     public function script()
     {
+        \EventManagerIntegration\App::enqueueFrontAssets();
+
         wp_enqueue_script(
             'modularity-' . $this->slug,
             EVENTMANAGERINTEGRATION_URL . '/dist/' . \EventManagerIntegration\Helper\CacheBust::name(

@@ -11,7 +11,7 @@ class App
 
     public function __construct()
     {
-        $eventsPostTypeIsEnabled = get_option('options_enable_events_post_type') ?? true;
+        $eventsPostTypeIsEnabled = get_option('options_enable_events_post_type', true);
         $eventsPostTypeIsEnabled = $this->formatLooseTypedAcfBooleanValue($eventsPostTypeIsEnabled);
 
         add_action('wp_enqueue_scripts', array($this, 'enqueueFront'), 950);
@@ -122,6 +122,23 @@ class App
      */
     public function enqueueFront()
     {
+        if (!$this->shouldEnqueueFront()) {
+            return;
+        }
+
+        self::enqueueFrontAssets();
+    }
+
+    /**
+     * Enqueue assets shared by event views and submission forms.
+     *
+     * Module renderers call this method directly because their placement is
+     * not represented by the main WordPress query.
+     *
+     * @return void
+     */
+    public static function enqueueFrontAssets()
+    {
         // Styles
         wp_enqueue_style(
             'event-integration',
@@ -144,6 +161,27 @@ class App
             'event_end_date_invalid' => __('End date can not be before or equal to the start date.', 'event-integration')
         ));
         wp_enqueue_script('event-integration');
+    }
+
+    /**
+     * Check request-level event views that are known before module rendering.
+     *
+     * @return bool
+     */
+    private function shouldEnqueueFront()
+    {
+        if (
+            is_singular('event') ||
+            is_post_type_archive('event') ||
+            is_tax(array('event_categories', 'event_tags', 'event_groups')) ||
+            is_active_widget(false, false, 'display_events', true)
+        ) {
+            return true;
+        }
+
+        $post = get_post();
+
+        return $post instanceof \WP_Post && has_shortcode($post->post_content, 'event_submit_form');
     }
 
     /**

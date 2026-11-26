@@ -142,8 +142,21 @@ class Events extends \EventManagerIntegration\Entity\CustomPostType
         $eventData['content'] = apply_filters('the_content', $eventData['content']);
 
         if (class_exists('Municipio\Helper\Image')) {
-            $image = \Municipio\Helper\Image::getImageAttachmentData(get_post_thumbnail_id($post->ID), [1280, 720]);
+            $imageId = get_post_thumbnail_id($post->ID);
+            $image = \Municipio\Helper\Image::getImageAttachmentData($imageId, [1280, 720]);
             $eventData['image_src'] = !empty($image['src']) ? $image['src'] : null;
+
+            if (
+                $imageId
+                && class_exists('ComponentLibrary\\Integrations\\Image\\Image')
+                && class_exists('Municipio\\Integrations\\Component\\ImageResolver')
+            ) {
+                $eventData['image'] = \ComponentLibrary\Integrations\Image\Image::factory(
+                    (int) $imageId,
+                    [1280, 720],
+                    new \Municipio\Integrations\Component\ImageResolver()
+                );
+            }
         }
 
         $eventData['location'] = \EventManagerIntegration\Helper\SingleEventData::getEventLocation($post->ID);

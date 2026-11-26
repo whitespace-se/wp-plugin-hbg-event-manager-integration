@@ -30,6 +30,8 @@ class SubmitForm
      */
     public function submitFormCallback($atts = [], $content = null, $tag = '')
     {
+        \EventManagerIntegration\App::enqueueFrontAssets();
+
         // Normalize attribute keys, lowercase
         $atts = array_change_key_case((array)$atts, CASE_LOWER);
 

@@ -45,6 +45,14 @@ class EventForm extends \Modularity\Module
         return "mod-event-form.blade.php";
     }
 
+    /**
+     * Enqueue the form assets only when this module is rendered.
+     */
+    public function script()
+    {
+        \EventManagerIntegration\App::enqueueFrontAssets();
+    }
+
     private function validateFields(array $fields)
     {
         foreach ($fields as $field) {

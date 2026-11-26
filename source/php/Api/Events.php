@@ -270,8 +270,24 @@ class Events
             $event->location = !empty($location['title']) ? $location['title'] : null;
 
             if (class_exists('Municipio\Helper\Image') && $template == 'index') {
-                $image = \Municipio\Helper\Image::getImageAttachmentData(get_post_thumbnail_id($event->ID), [1280, 720]);
-                $event->image_url = !empty($image['src']) ? $image['src'] : null;
+                $imageId = get_post_thumbnail_id($event->ID);
+                $imageCandidates = [];
+                $largestImage = null;
+
+                foreach ([[400, 225], [800, 450], [1280, 720]] as $imageSize) {
+                    $image = wp_get_attachment_image_src($imageId, $imageSize);
+                    if (empty($image[0]) || empty($image[1]) || empty($image[2])) {
+                        continue;
+                    }
+
+                    $imageCandidates[$image[0]] = sprintf('%s %dw', $image[0], $image[1]);
+                    $largestImage = $image;
+                }
+
+                $event->image_url = !empty($largestImage[0]) ? $largestImage[0] : null;
+                $event->image_srcset = count($imageCandidates) > 1 ? implode(', ', $imageCandidates) : null;
+                $event->image_width = !empty($largestImage[1]) ? (int) $largestImage[1] : null;
+                $event->image_height = !empty($largestImage[2]) ? (int) $largestImage[2] : null;
             } 
         }
 

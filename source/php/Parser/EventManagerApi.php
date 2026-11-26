@@ -19,6 +19,13 @@ class EventManagerApi extends \EventManagerIntegration\Parser
             kses_remove_filters();
         }
 
+        // Categories are authoritative in Event Manager and must be available
+        // locally before events assign their taxonomy terms by name.
+        $categoryImporter = new EventManagerCategories(get_field('event_api_url', 'option'));
+        if (!$categoryImporter->isSuccessful()) {
+            return;
+        }
+
         // Import publishing groups from API
         \EventManagerIntegration\App::importPublishingGroups();
         // Get site languages
@@ -88,7 +95,7 @@ class EventManagerApi extends \EventManagerIntegration\Parser
         $this->removeExpiredEvents();
 
         // Sync category translations
-        \EventManagerIntegration\Helper\Translations::defineCategoryTranslations();
+        \EventManagerIntegration\Helper\Translations::defineCategoryTranslations($categoryImporter->getCategories());
     }
 
     /**

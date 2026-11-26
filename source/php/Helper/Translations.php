@@ -7,18 +7,22 @@ class Translations
     /**
      * Set category languages and define translations
      */
-    public static function defineCategoryTranslations()
+    public static function defineCategoryTranslations($result = null)
     {
         // Bail if translation plugin is not active
-        if (!is_plugin_active('polylang-pro/polylang.php') || empty($apiUrl = get_field('event_api_url', 'option'))) {
+        if (!is_plugin_active('polylang-pro/polylang.php')) {
             return;
         }
 
-        // Build request URL
-        $apiUrl = rtrim($apiUrl, '/').'/event_categories?per_page=100';
+        if ($result === null) {
+            if (empty($apiUrl = get_field('event_api_url', 'option'))) {
+                return;
+            }
 
-        // Get categories from Event Manager API
-        $result = \EventManagerIntegration\Parser::requestApi($apiUrl);
+            // Keep backwards compatibility for callers outside the importer.
+            $apiUrl = rtrim($apiUrl, '/').'/event_categories?per_page=100&hide_empty=false';
+            $result = \EventManagerIntegration\Parser::requestApi($apiUrl);
+        }
 
         if (!$result || is_wp_error($result) || !is_array($result)) {
             return;
@@ -50,8 +54,21 @@ class Translations
         foreach ($categories as &$category) {
             $category->lang = '';
             $category->translations = array();
+            $sourceId = get_term_meta(
+                $category->term_id,
+                \EventManagerIntegration\Parser\EventManagerCategories::SOURCE_ID_META,
+                true
+            );
+            $key = $sourceId !== '' ? array_search((int)$sourceId, array_column($result, 'id'), true) : false;
+
+            // Fall back to the legacy name match for terms created before source
+            // identities were stored locally.
+            if ($key === false) {
+                $key = array_search(strtolower($category->name), array_column($result, 'name'));
+            }
+
             // See if the term exists in both(local and external API) lists
-            if (false !== $key = array_search(strtolower($category->name), array_column($result, 'name'))) {
+            if ($key !== false) {
                 $categoryIds[$result[$key]['id']] = $category->term_id;
                 $category->lang = $result[$key]['lang'] ?? '';
                 $category->translations = $result[$key]['translations'] ?? array();

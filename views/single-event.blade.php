@@ -4,10 +4,10 @@
 @stop
 
 @section('above')
-@if(!empty($event['image_src']))
+@if(!empty($event['image']) || !empty($event['image_src']))
     @segment([
         'layout'            => 'full-width',
-        'image'             => $event['image_src'],
+        'image'             => $event['image'] ?? $event['image_src'],
         'background'        => 'primary',
         'textColor'         => 'light',
         'overlay'           => 'dark',
@@ -61,4 +61,3 @@
 @section('sidebar-right')
 @include('partials.sidebar-right')
 @stop
-
