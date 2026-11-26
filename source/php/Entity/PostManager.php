@@ -3,6 +3,7 @@
 namespace EventManagerIntegration\Entity;
 
 use EventManagerIntegration\Helper\HelperService;
+use EventManagerIntegration\Helper\ImportedImage;
 use WP_Error;
 
 abstract class PostManager
@@ -207,21 +208,10 @@ abstract class PostManager
 
         // Update if duplicate
         if (isset($duplicate->ID)) {
-            /*
-            Check if event needs to be updated
-            Hours has intentianally been removed from compare,
-            as it is may cause timezone issues. 
-            Known flaws: 
-            - Unneccsesary update can be executed at new day
-            - Update may not go trough if post is saved 
-              exactly the same minute of any hour. 
-              But will work most of the time.
-            */
+            $localTime = self::sourceTimestamp(get_post_meta($duplicate->ID, 'last_update', true));
+            $remoteTime = self::sourceTimestamp($meta['last_update'] ?? null);
 
-            $localTime = date("Y-m-d \H:i:s", strtotime(get_post_meta($duplicate->ID, 'last_update', true)));
-            $remoteTime = date("Y-m-d \H:i:s", strtotime($meta['last_update']));
-
-            if ($localTime != $remoteTime || (isset($meta['occasions_complete']) &&
+            if ($remoteTime === null || $localTime !== $remoteTime || (isset($meta['occasions_complete']) &&
                 $meta['occasions_complete'] !== get_post_meta($duplicate->ID, 'occasions_complete', true))) {
                 $post['ID'] = $duplicate->ID;
                 $this->ID = wp_update_post($post);
@@ -244,6 +234,21 @@ abstract class PostManager
         return $this->afterSave();
     }
 
+    /** WordPress modified_gmt is UTC when the source omits an offset. */
+    private static function sourceTimestamp($value): ?int
+    {
+        if (!is_string($value) || !preg_match('/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:?\d{2})?$/D', $value)) {
+            return null;
+        }
+        try {
+            $date = new \DateTimeImmutable($value, new \DateTimeZone('UTC'));
+            $errors = \DateTimeImmutable::getLastErrors();
+            return !empty($errors['warning_count']) ? null : $date->getTimestamp();
+        } catch (\Exception $error) {
+            return null;
+        }
+    }
+
     /**
      * Uploads an image from a specified url and sets it as the current post's featured image
      * @param $url
@@ -252,87 +257,188 @@ abstract class PostManager
      */
     public function setFeaturedImageFromUrl($url, $featured, HelperService $helperService)
     {
-        
-
         if (!isset($this->ID)) {
             return false;
         }
 
-         if (!$this->isUrl($url)) {
+        if (!$this->isUrl($url)) {
             return false;
-        } 
-
-        // Upload path
-        $uploadDir = wp_upload_dir()['basedir'].'/events/' . date("Y"). "/" . date("m");
-
-        //Create dir
-        if (!is_dir($uploadDir)) {
-            if (!mkdir($uploadDir, 0776, true)) {
-                return new WP_Error('event', __('Could not create folder', 'event-integration') . ' "' . $uploadDir . '", ' . __('please go ahead and create it manually and rerun the import.', 'event-integration'));
-            }
         }
 
-        //Get slug & validate that post exists
-        if(is_string(get_post_status($this->ID)) && $filename = get_post($this->ID)->post_name) {
+        $post = get_post($this->ID);
+        if (!is_string(get_post_status($this->ID)) || !isset($post->post_name)) {
+            return false;
+        }
 
-            //Temp name
-            $filenameTemp = urlencode($filename) . ".tmp";
-            
-            // Get the file content
-            $options = array(
-                'ssl' => array(
-                    'verify_peer' => defined('DEV_MODE') && DEV_MODE === true ? false : true,
-                    'verify_peer_name' => defined('DEV_MODE') && DEV_MODE === true ? false : true
-                )
-            );
-            $imgContent = file_get_contents($url, false, stream_context_create($options));
+        $response = wp_safe_remote_get($url, ['timeout' => 30]);
+        if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
+            return false;
+        }
+        $imgContent = wp_remote_retrieve_body($response);
+        if (!$imgContent) {
+            return false;
+        }
 
-            //File is empty abort
-            if(!$imgContent) {
-                return; 
+        $contentHash = ImportedImage::getContentHash($imgContent);
+        $existingAttachmentId = $this->findImportedAttachmentByHash($contentHash);
+        if ($existingAttachmentId) {
+            return $this->bindImageToEvent($existingAttachmentId, $featured);
+        }
+
+        $upload = wp_upload_dir();
+        if (!empty($upload['error']) || empty($upload['basedir']) || empty($upload['baseurl'])) {
+            return false;
+        }
+
+        // Upload path
+        $relativeUploadDir = 'events/' . date('Y') . '/' . date('m');
+        $uploadDir = $upload['basedir'] . '/' . $relativeUploadDir;
+
+        //Create dir
+        if (!is_dir($uploadDir) && !wp_mkdir_p($uploadDir)) {
+            return new WP_Error('event', __('Could not create folder', 'event-integration') . ' "' . $uploadDir . '", ' . __('please go ahead and create it manually and rerun the import.', 'event-integration'));
+        }
+
+        if (!function_exists('wp_tempnam')) {
+            require_once ABSPATH . 'wp-admin/includes/file.php';
+        }
+
+        $filenameTemp = wp_tempnam($post->post_name, $uploadDir);
+        $bytesWritten = $filenameTemp ? file_put_contents($filenameTemp, $imgContent) : false;
+        if ($bytesWritten === false || $bytesWritten !== strlen($imgContent)) {
+            if ($filenameTemp) {
+                @unlink($filenameTemp);
             }
+            return false;
+        }
 
-            // Save file to temp
-            $tempStoreFile = fopen($uploadDir . '/' . $filenameTemp, 'w');
-            fwrite($tempStoreFile, $imgContent);
-            fclose($tempStoreFile);
+        $mimeFileType = mime_content_type($filenameTemp);
+        $filetype = is_string($mimeFileType)
+            ? $helperService->getImageExtensionFromMimeType($mimeFileType)
+            : null;
+        if (!$filetype) {
+            @unlink($filenameTemp);
+            return false;
+        }
 
-            // Detect file type
-            $mimeFileType = mime_content_type($uploadDir . '/' . $filenameTemp);
-            $filetype = is_string($mimeFileType) 
-                ? $helperService->getImageExtensionFromMimeType($mimeFileType) 
-                : null;
+        $slug = sanitize_file_name($post->post_name);
+        if ($slug === '') {
+            $slug = 'event-' . $this->ID;
+        }
+        $filename = ImportedImage::getFilename($slug, $contentHash, $filetype);
+        $file = $uploadDir . '/' . $filename;
 
-            if( !$filetype ) {
+        if (file_exists($file)) {
+            if (hash_file('sha256', $file) !== $contentHash) {
+                @unlink($filenameTemp);
                 return false;
             }
+            @unlink($filenameTemp);
+        } elseif (!rename($filenameTemp, $file)) {
+            @unlink($filenameTemp);
+            return false;
+        }
 
-            // Move to real extension
-            rename($uploadDir . '/' . $filenameTemp, $uploadDir . '/' . $filename . '.' . $filetype);
+        $previousAttachmentId = $featured ? get_post_thumbnail_id($this->ID) : 0;
+        $attachmentId = wp_insert_attachment(
+            array(
+                'guid' => $upload['baseurl'] . '/' . $relativeUploadDir . '/' . $filename,
+                'post_mime_type' => $mimeFileType,
+                'post_title' => $post->post_name,
+                'post_content' => '',
+                'post_status' => 'inherit',
+                'post_parent' => $this->ID
+            ),
+            $file,
+            $this->ID,
+            true
+        );
 
-            // Insert the file to media library
-            $attachmentId = wp_insert_attachment(
-                array(
-                    'guid' => $uploadDir . '/' . $filename . '.' . $filetype,
-                    'post_mime_type' => $mimeFileType,
-                    'post_title' => $filename,
-                    'post_content' => '',
-                    'post_status' => 'inherit',
-                    'post_parent' => $this->ID
-                ), 
-                $uploadDir . '/' . $filename . "." . $filetype, 
-                $this->ID
-            );
+        if (is_wp_error($attachmentId)) {
+            @unlink($file);
+            return false;
+        }
 
-            if($attachmentId) {
-                update_post_meta($attachmentId, 'event-manager-media', 1); //Filter in [/Admin/MediaLibrary.php]
-            }
+        update_attached_file($attachmentId, $file);
+        if (!function_exists('wp_generate_attachment_metadata')) {
+            require_once ABSPATH . 'wp-admin/includes/image.php';
+        }
+        $metadata = wp_generate_attachment_metadata($attachmentId, $file);
+        // Core image generation can persist this exact metadata itself.
+        if (empty($metadata['width']) || empty($metadata['height']) ||
+            (!wp_update_attachment_metadata($attachmentId, $metadata) &&
+                wp_get_attachment_metadata($attachmentId, true) !== $metadata)) {
+            wp_delete_attachment($attachmentId, true);
+            return false;
+        }
 
-            //Bind the image to the event
-            $this->bindImageToEvent($attachmentId, $featured); 
-        } 
+        update_post_meta($attachmentId, 'event-manager-media', 1);
+        update_post_meta($attachmentId, '_event_manager_media_hash', $contentHash);
+        update_post_meta($attachmentId, '_event_manager_media_source', esc_url_raw($url));
+
+        if (!$this->bindImageToEvent($attachmentId, $featured)) {
+            wp_delete_attachment($attachmentId, true);
+            return false;
+        }
+
+        if ($featured && $previousAttachmentId && $previousAttachmentId !== $attachmentId) {
+            $this->deleteUnreferencedImportedAttachment($previousAttachmentId);
+        }
 
         return true;
+    }
+
+    private function findImportedAttachmentByHash($hash)
+    {
+        $attachments = get_posts(array(
+            'post_type' => 'attachment',
+            'post_status' => 'inherit',
+            'post_parent' => $this->ID,
+            'posts_per_page' => 1,
+            'fields' => 'ids',
+            'meta_key' => '_event_manager_media_hash',
+            'meta_value' => $hash
+        ));
+
+        if (empty($attachments[0])) {
+            return 0;
+        }
+
+        $file = get_attached_file($attachments[0]);
+        return is_string($file) && is_file($file) ? (int) $attachments[0] : 0;
+    }
+
+    private function deleteUnreferencedImportedAttachment($attachmentId)
+    {
+        $attachment = get_post($attachmentId);
+        if (!$attachment || (int) $attachment->post_parent !== (int) $this->ID ||
+            !get_post_meta($attachmentId, 'event-manager-media', true)) {
+            return;
+        }
+
+        $references = get_posts(array(
+            'post_type' => 'any',
+            'post_status' => 'any',
+            'posts_per_page' => 1,
+            'fields' => 'ids',
+            'meta_query' => array(
+                'relation' => 'OR',
+                array(
+                    'key' => '_thumbnail_id',
+                    'value' => (string) $attachmentId,
+                    'compare' => '='
+                ),
+                array(
+                    'key' => 'event_gallery',
+                    'value' => (string) $attachmentId,
+                    'compare' => 'LIKE'
+                )
+            )
+        ));
+
+        if (!$references) {
+            wp_delete_attachment($attachmentId, true);
+        }
     }
 
     /**
@@ -344,14 +450,20 @@ abstract class PostManager
     public function bindImageToEvent($attachmentId, $featured = true) {
         // Set image as featured image or add to gallery
         if ($featured) {
-            set_post_thumbnail($this->ID, $attachmentId);
+            if ((int) get_post_thumbnail_id($this->ID) === (int) $attachmentId) {
+                return true;
+            }
+            return set_post_thumbnail($this->ID, $attachmentId);
         } else {
             $gallery_meta = get_post_meta($this->ID, 'event_gallery', true);
             if (empty($gallery_meta)) {
-                add_post_meta($this->ID, 'event_gallery', array($attachmentId));
+                return add_post_meta($this->ID, 'event_gallery', array($attachmentId));
             } else {
-                $gallery_meta[] .= $attachmentId;
-                update_post_meta($this->ID, 'event_gallery', array_unique($gallery_meta));
+                if (in_array($attachmentId, $gallery_meta)) {
+                    return true;
+                }
+                $gallery_meta[] = $attachmentId;
+                return update_post_meta($this->ID, 'event_gallery', array_unique($gallery_meta));
             }
         }
     }

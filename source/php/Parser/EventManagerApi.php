@@ -342,7 +342,13 @@ class EventManagerApi extends \EventManagerIntegration\Parser
                 delete_post_meta($event_id, '_event_duration_filtered');
             }
 
-            if ($createSuccess && !empty($featured_media)) {
+            // Image changes are independent of the event revision timestamp. A
+            // duplicate save returns false, so retain its known local ID and
+            // still compare the remote image bytes with the imported image.
+            if (!$createSuccess && $event_id) {
+                $event->ID = $event_id;
+            }
+            if (isset($event->ID) && !empty($featured_media)) {
                 $helperService = \EventManagerIntegration\Helper\HelperServiceFactory::create();
                 $event->setFeaturedImageFromUrl($featured_media, true, $helperService);
             }
